@@ -1,0 +1,24 @@
+# OBS 语音字幕滤镜 - 依赖项
+# 环境: Windows 11, Python 3.11
+
+# 基础音频捕获 (至少安装一个)
+pyaudio>=0.2.14
+# 或使用 sounddevice
+# sounddevice>=0.4.6
+# soundfile>=0.12.1
+
+# FunASR WebSocket 客户端 (默认使用，无需本地模型)
+websocket-client>=1.6.0
+
+# 本地 ASR 推理 (可选 - 如果使用 onnx 或 pytorch 后端)
+# funasr-onnx>=0.1.0        # ONNX 后端
+# funasr>=1.0.0              # PyTorch 后端
+# modelscope>=1.9.0          # 模型下载
+# torch>=2.0.0                # PyTorch (如果使用 pytorch 后端)
+# torchaudio>=2.0.0           # 音频处理
+# onnxruntime>=1.16.0         # ONNX 运行时
+# 或使用 GPU 版本
+# onnxruntime-gpu>=1.16.0
+
+# 其他依赖
+numpy>=1.24.0
