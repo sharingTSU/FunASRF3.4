@@ -27,15 +27,38 @@ SCRIPT_PATH = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_PATH not in sys.path:
     sys.path.insert(0, SCRIPT_PATH)
 
-from asr_engine import (
-    ASRConfig, ASRBackend, ASRResult,
-    create_asr_engine, BaseASREngine
-)
-from audio_capture import (
-    AudioCaptureConfig, AudioSourceType,
-    create_audio_capture, BaseAudioCapture,
-    PyAudioCapture, SoundDeviceCapture
-)
+ASR_AVAILABLE = False
+AudioCapture_AVAILABLE = False
+ASRConfig = None
+ASRBackend = None
+ASRResult = None
+create_asr_engine = None
+BaseASREngine = None
+AudioCaptureConfig = None
+AudioSourceType = None
+create_audio_capture = None
+BaseAudioCapture = None
+PyAudioCapture = None
+SoundDeviceCapture = None
+
+try:
+    from asr_engine import (
+        ASRConfig, ASRBackend, ASRResult,
+        create_asr_engine, BaseASREngine
+    )
+    ASR_AVAILABLE = True
+except ImportError as e:
+    print(f"[语音字幕] 警告: 无法导入 ASR 模块: {e}")
+
+try:
+    from audio_capture import (
+        AudioCaptureConfig, AudioSourceType,
+        create_audio_capture, BaseAudioCapture,
+        PyAudioCapture, SoundDeviceCapture
+    )
+    AudioCapture_AVAILABLE = True
+except ImportError as e:
+    print(f"[语音字幕] 警告: 无法导入音频捕获模块: {e}")
 
 
 @dataclass
@@ -75,13 +98,13 @@ class ScriptSettings:
 class SubtitleManager:
     def __init__(self, settings: ScriptSettings):
         self.settings = settings
-        self._subtitle_source: Optional[obs.Source] = None
-        self._subtitle_sceneitem: Optional[obs.SceneItem] = None
+        self._subtitle_source = None
+        self._subtitle_sceneitem = None
         self._current_text: str = ""
         self._text_history: List[str] = []
         self._last_update_time: float = 0
 
-    def _get_or_create_subtitle_source(self) -> obs.Source:
+    def _get_or_create_subtitle_source(self):
         if self._subtitle_source:
             return self._subtitle_source
 
@@ -234,17 +257,25 @@ class SubtitleManager:
 class SpeechToSubtitlePipeline:
     def __init__(self, settings: ScriptSettings):
         self.settings = settings
-        self._asr_engine: Optional[BaseASREngine] = None
-        self._audio_capture: Optional[BaseAudioCapture] = None
+        self._asr_engine = None
+        self._audio_capture = None
         self._subtitle_manager: SubtitleManager = SubtitleManager(settings)
         self._is_running: bool = False
         self._lock: threading.Lock = threading.Lock()
         self._last_speech_time: float = 0
-        self._silence_check_timer: Optional[object] = None
+        self._silence_check_timer = None
 
-    def _on_asr_result(self, result: ASRResult):
+    def _on_asr_result(self, result):
         self._last_speech_time = time.time()
-        self._subtitle_manager.update_subtitle(result.text, result.is_final)
+        if ASRResult is not None and isinstance(result, ASRResult):
+            self._subtitle_manager.update_subtitle(result.text, result.is_final)
+        else:
+            if hasattr(result, 'text') and hasattr(result, 'is_final'):
+                self._subtitle_manager.update_subtitle(result.text, result.is_final)
+            elif isinstance(result, dict):
+                text = result.get('text', '')
+                is_final = result.get('is_final', False)
+                self._subtitle_manager.update_subtitle(text, is_final)
 
     def _on_audio_data(self, audio_data):
         if self._asr_engine and self._is_running:
@@ -260,54 +291,71 @@ class SpeechToSubtitlePipeline:
                 self._subtitle_manager.clear_subtitles()
 
     def start(self):
+        global ASR_AVAILABLE, AudioCapture_AVAILABLE
+        
         with self._lock:
             if self._is_running:
+                return
+
+            if not ASR_AVAILABLE:
+                print("[语音字幕] 错误: ASR 模块不可用，请检查依赖安装")
+                return
+
+            if not AudioCapture_AVAILABLE:
+                print("[语音字幕] 错误: 音频捕获模块不可用，请检查依赖安装")
                 return
 
             self._is_running = True
             self._last_speech_time = time.time()
 
-            asr_config = ASRConfig(
-                backend=ASRBackend(self.settings.asr_backend),
-                model_name=self.settings.model_name,
-                use_vad=self.settings.use_vad,
-                use_punc=self.settings.use_punc,
-                websocket_uri=self.settings.websocket_uri,
-                device=self.settings.device,
-            )
+            try:
+                asr_config = ASRConfig(
+                    backend=ASRBackend(self.settings.asr_backend),
+                    model_name=self.settings.model_name,
+                    use_vad=self.settings.use_vad,
+                    use_punc=self.settings.use_punc,
+                    websocket_uri=self.settings.websocket_uri,
+                    device=self.settings.device,
+                )
 
-            self._asr_engine = create_asr_engine(asr_config)
-            self._asr_engine.set_result_callback(self._on_asr_result)
-            self._asr_engine.start()
+                self._asr_engine = create_asr_engine(asr_config)
+                self._asr_engine.set_result_callback(self._on_asr_result)
+                self._asr_engine.start()
 
-            audio_source_type_map = {
-                "microphone": AudioSourceType.MICROPHONE,
-                "system_audio": AudioSourceType.SYSTEM_AUDIO,
-                "virtual_cable": AudioSourceType.VIRTUAL_CABLE,
-            }
-            source_type = audio_source_type_map.get(
-                self.settings.audio_source_type,
-                AudioSourceType.MICROPHONE
-            )
+                audio_source_type_map = {
+                    "microphone": AudioSourceType.MICROPHONE,
+                    "system_audio": AudioSourceType.SYSTEM_AUDIO,
+                    "virtual_cable": AudioSourceType.VIRTUAL_CABLE,
+                }
+                source_type = audio_source_type_map.get(
+                    self.settings.audio_source_type,
+                    AudioSourceType.MICROPHONE
+                )
 
-            audio_config = AudioCaptureConfig(
-                source_type=source_type,
-                device_index=self.settings.audio_device_index if self.settings.audio_device_index >= 0 else None,
-                device_name=self.settings.audio_device_name if self.settings.audio_device_name else None,
-            )
+                audio_config = AudioCaptureConfig(
+                    source_type=source_type,
+                    device_index=self.settings.audio_device_index if self.settings.audio_device_index >= 0 else None,
+                    device_name=self.settings.audio_device_name if self.settings.audio_device_name else None,
+                )
 
-            self._audio_capture = create_audio_capture(audio_config)
-            self._audio_capture.set_audio_callback(self._on_audio_data)
-            self._audio_capture.start()
+                self._audio_capture = create_audio_capture(audio_config)
+                self._audio_capture.set_audio_callback(self._on_audio_data)
+                self._audio_capture.start()
 
-            self._subtitle_manager.show()
-            self._subtitle_manager.update_style()
+                self._subtitle_manager.show()
+                self._subtitle_manager.update_style()
 
-            def silence_check():
-                self._check_silence()
+                def silence_check():
+                    self._check_silence()
 
-            obs.timer_add(silence_check, 500)
-            self._silence_check_timer = silence_check
+                obs.timer_add(silence_check, 500)
+                self._silence_check_timer = silence_check
+
+                print("[语音字幕] 已启动")
+            except Exception as e:
+                print(f"[语音字幕] 启动失败: {e}")
+                self._is_running = False
+                self.cleanup()
 
     def stop(self):
         with self._lock:
@@ -329,6 +377,7 @@ class SpeechToSubtitlePipeline:
                 self._asr_engine = None
 
             self._subtitle_manager.hide()
+            print("[语音字幕] 已停止")
 
     def update_settings(self, settings: ScriptSettings):
         self.settings = settings
@@ -343,7 +392,7 @@ class SpeechToSubtitlePipeline:
 
 
 _settings: ScriptSettings = ScriptSettings()
-_pipeline: Optional[SpeechToSubtitlePipeline] = None
+_pipeline = None
 
 
 def script_description():
@@ -404,8 +453,10 @@ def script_properties():
     )
 
     try:
-        devices = PyAudioCapture.list_available_devices()
-        if not devices:
+        devices = []
+        if PyAudioCapture is not None:
+            devices = PyAudioCapture.list_available_devices()
+        if not devices and SoundDeviceCapture is not None:
             devices = SoundDeviceCapture.list_available_devices()
 
         for device in devices:
@@ -414,7 +465,7 @@ def script_properties():
                 label += " [默认]"
             obs.obs_property_list_add_int(device_list, label, device["index"])
     except Exception:
-        obs.obs_property_list_add_int(device_list, "使用默认设备", -1)
+        pass
 
     obs.obs_property_list_add_int(device_list, "使用默认设备", -1)
 
@@ -614,11 +665,13 @@ def script_update(settings):
 
 def script_load(settings):
     global _settings, _pipeline
+    print("[语音字幕] 脚本加载中...")
     script_update(settings)
 
 
 def script_unload():
     global _pipeline
+    print("[语音字幕] 脚本卸载中...")
     if _pipeline:
         _pipeline.cleanup()
         _pipeline = None
